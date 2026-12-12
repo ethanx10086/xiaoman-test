@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b1d2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>跳一跳 · 小满版</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  html { background: #0b1d2a; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    color: #fff7ed;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(180deg, #0b1d2a 0%, #14506b 52%, #7c2d12 100%);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100dvh; display: block; }
+  .hud {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 18px);
+    left: 20px;
+    right: 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    pointer-events: none;
+    text-shadow: 0 2px 16px rgba(0,0,0,.45);
+  }
+  .score { font-size: 54px; font-weight: 800; line-height: 1; }
+  .best { font-size: 14px; opacity: .85; text-align: right; line-height: 1.6; }
+  .tip {
+    position: fixed;
+    left: 0; right: 0;
+    bottom: calc(env(safe-area-inset-bottom) + 34px);
+    text-align: center;
+    font-size: 16px;
+    opacity: .92;
+    pointer-events: none;
+    text-shadow: 0 2px 14px rgba(0,0,0,.5);
+  }
+  .panel {
+    position: fixed;
+    inset: 0;
+    display: none;
+    place-items: center;
+    padding: 24px;
+    background: rgba(3,12,20,.45);
+    backdrop-filter: blur(6px);
+  }
+  .panel.show { display: grid; }
+  .card {
+    width: min(340px, 100%);
+    padding: 28px 24px;
+    border-radius: 24px;
+    text-align: center;
+    background: rgba(8,25,38,.88);
+    border: 1px solid rgba(255,255,255,.18);
+    box-shadow: 0 24px 60px rgba(0,0,0,.35);
+  }
+  .card h1 { margin: 0 0 8px; font-size: 30px; }
+  .card p { margin: 6px 0; opacity: .9; line-height: 1.7; }
+  .final { font-size: 56px; font-weight: 800; margin: 10px 0; }
+  button {
+    margin-top: 18px;
+    border: 0;
+    border-radius: 999px;
+    padding: 13px 34px;
+    font-size: 17px;
+    font-weight: 700;
+    color: #431407;
+    background: #fdba74;
+  }
+  button:active { transform: scale(.97); }
+  .home {
+    position: fixed;
+    left: 18px;
+    bottom: calc(env(safe-area-inset-bottom) + 24px);
+    color: rgba(255,247,237,.85);
+    text-decoration: none;
+    font-size: 14px;
+    padding: 8px 12px;
+    border: 1px solid rgba(255,255,255,.25);
+    border-radius: 999px;
+    background: rgba(8,25,38,.25);
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div class="hud">
+  <div class="score" id="score">0</div>
+  <div class="best">最高分 <span id="best">0</span><br>按住蓄力，松开起跳</div>
+</div>
+<div class="tip" id="tip">按住屏幕蓄力，松开跳到下一个台子上</div>
+<a class="home" href="./">回到主页</a>
+<div class="panel" id="panel">
+  <div class="card">
+    <h1>游戏结束</h1>
+    <div class="final" id="finalScore">0</div>
+    <p id="finalText">差一点点，再来一局。</p>
+    <button id="restart">再来一局</button>
+  </div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const tipEl = document.getElementById('tip');
+  const panel = document.getElementById('panel');
+  const finalScore = document.getElementById('finalScore');
+  const finalText = document.getElementById('finalText');
+  const restartBtn = document.getElementById('restart');
+
+  const colors = [
+    ['#f8fafc', '#cbd5e1', '#94a3b8'],
+    ['#fed7aa', '#fdba74', '#ea580c'],
+    ['#bae6fd', '#7dd3fc', '#0284c7'],
+    ['#bbf7d0', '#86efac', '#16a34a'],
+    ['#fbcfe8', '#f9a8d4', '#db2777'],
+    ['#ddd6fe', '#c4b5fd', '#7c3aed'],
+    ['#fef08a', '#fde047', '#ca8a04']
+  ];
+
+  let W = 0, H = 0, DPR = 1;
+  let boxes = [];
+  let current = 0;
+  let score = 0;
+  let combo = 0;
+  let best = Number(localStorage.getItem('xiaoman-jump-best') || 0);
+  let state = 'ready'; // ready, charging, jumping, falling, over
+  let chargeStart = 0;
+  let charge = 0;
+  let jump = null;
+  let camera = { x: 0, y: 0 };
+  let cameraTarget = { x: 0, y: 0 };
+  let player = { x: 0, y: 0, z: 0, squash: 0, angle: 0 };
+  let particles = [];
+  let floaters = [];
+
+  bestEl.textContent = best;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    updateCameraTarget(true);
+  }
+
+  function rand(min, max) { return min + Math.random() * (max - min); }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+  function makeBox(x, y, size) {
+    return { x, y, size: size || rand(56, 92), color: pick(colors), h: rand(64, 96) };
+  }
+
+  function nextBox(from) {
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const dist = rand(155, 300);
+    return makeBox(from.x + dir * dist, from.y - dist * 0.52);
+  }
+
+  function reset() {
+    boxes = [makeBox(0, 0, 88)];
+    boxes.push(nextBox(boxes[0]));
+    current = 0;
+    score = 0;
+    combo = 0;
+    state = 'ready';
+    charge = 0;
+    jump = null;
+    particles = [];
+    floaters = [];
+    player = { x: boxes[0].x, y: boxes[0].y, z: 0, squash: 0, angle: 0 };
+    scoreEl.textContent = '0';
+    tipEl.textContent = '按住屏幕蓄力，松开跳到下一个台子上';
+    panel.classList.remove('show');
+    updateCameraTarget(true);
+  }
+
+  function updateCameraTarget(snap) {
+    const b = boxes[current] || { x: 0, y: 0 };
+    cameraTarget.x = W * 0.5 - b.x;
+    cameraTarget.y = H * 0.62 - b.y;
+    if (snap) camera = { ...cameraTarget };
+  }
+
+  function screen(x, y) {
+    return { x: x + camera.x, y: y + camera.y };
+  }
+
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0b1d2a');
+    g.addColorStop(0.52, '#14506b');
+    g.addColorStop(1, '#7c2d12');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    const sun = ctx.createRadialGradient(W * 0.78, H * 0.2, 10, W * 0.78, H * 0.2, 260);
+    sun.addColorStop(0, 'rgba(255,211,138,.95)');
+    sun.addColorStop(0.35, 'rgba(255,146,60,.45)');
+    sun.addColorStop(1, 'rgba(255,122,26,0)');
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = 'rgba(255,255,255,.65)';
+    for (let i = 0; i < 42; i++) {
+      const x = (i * 97) % Math.max(W, 1);
+      const y = (i * 61) % Math.max(H * 0.42, 1);
+      ctx.beginPath();
+      ctx.arc(x, y, i % 3 === 0 ? 2 : 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = 'rgba(13,39,55,.72)';
+    ctx.beginPath();
+    ctx.moveTo(0, H * 0.78);
+    ctx.lineTo(W * 0.22, H * 0.55);
+    ctx.lineTo(W * 0.42, H * 0.72);
+    ctx.lineTo(W * 0.62, H * 0.5);
+    ctx.lineTo(W * 0.84, H * 0.7);
+    ctx.lineTo(W, H * 0.58);
+    ctx.lineTo(W, H);
+    ctx.lineTo(0, H);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function diamond(cx, cy, size) {
+    return [
+      [cx, cy - size * 0.52],
+      [cx + size, cy],
+      [cx, cy + size * 0.52],
+      [cx - size, cy]
+    ];
+  }
+
+  function poly(points, fill) {
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+
+  function drawBox(box) {
+    const p = screen(box.x, box.y);
+    const top = diamond(p.x, p.y, box.size);
+    const h = box.h;
+    poly([top[3], top[2], [top[2][0], top[2][1] + h], [top[3][0], top[3][1] + h]], box.color[2]);
+    poly([top[2], top[1], [top[1][0], top[1][1] + h], [top[2][0], top[2][1] + h]], box.color[1]);
+    poly(top, box.color[0]);
+
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, box.size * 0.34, box.size * 0.18, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(15,23,42,.18)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(15,23,42,.28)';
+    ctx.fill();
+  }
+
+  function drawPlayer() {
+    const p = screen(player.x, player.y - player.z);
+    const squash = player.squash;
+    const w = 30 * (1 + squash * 0.35);
+    const h = 52 * (1 - squash * 0.38);
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(player.angle);
+
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 20, 7, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,.22)';
+    ctx.fill();
+
+    const body = ctx.createLinearGradient(0, -h, 0, 0);
+    body.addColorStop(0, '#334155');
+    body.addColorStop(1, '#0f172a');
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, 0);
+    ctx.quadraticCurveTo(-w / 2, -h * 0.72, 0, -h);
+    ctx.quadraticCurveTo(w / 2, -h * 0.72, w / 2, 0);
+    ctx.quadraticCurveTo(0, 8, -w / 2, 0);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, -h - 2, 15, 0, Math.PI * 2);
+    ctx.fillStyle = '#f97316';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-5, -h - 7, 4, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.75)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawCharge() {
+    if (state !== 'charging') return;
+    const p = screen(player.x, player.y);
+    const w = Math.min(180, W * 0.45);
+    const x = W / 2 - w / 2;
+    const y = H - Math.max(92, H * 0.13);
+    ctx.fillStyle = 'rgba(255,255,255,.22)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, 10, 999);
+    ctx.fill();
+    ctx.fillStyle = charge > 0.86 ? '#ef4444' : '#fdba74';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w * charge, 10, 999);
+    ctx.fill();
+  }
+
+  function drawParticles(dt) {
+    particles = particles.filter(pt => pt.life > 0);
+    for (const pt of particles) {
+      pt.life -= dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 520 * dt;
+      const p = screen(pt.x, pt.y);
+      ctx.globalAlpha = Math.max(pt.life, 0);
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pt.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawFloaters(dt) {
+    floaters = floaters.filter(f => f.life > 0);
+    ctx.textAlign = 'center';
+    ctx.font = '800 30px -apple-system, BlinkMacSystemFont, sans-serif';
+    for (const f of floaters) {
+      f.life -= dt;
+      f.y -= 42 * dt;
+      const p = screen(f.x, f.y);
+      ctx.globalAlpha = Math.min(1, Math.max(f.life, 0));
+      ctx.fillStyle = '#fff7ed';
+      ctx.fillText(f.text, p.x, p.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function burst(x, y, color) {
+    for (let i = 0; i < 24; i++) {
+      particles.push({
+        x, y,
+        vx: rand(-150, 150),
+        vy: rand(-260, -60),
+        r: rand(2, 5),
+        life: rand(.45, .9),
+        color
+      });
+    }
+  }
+
+  function startCharge(e) {
+    if (e.target.closest('button') || e.target.closest('a')) return;
+    if (state !== 'ready') return;
+    e.preventDefault();
+    state = 'charging';
+    chargeStart = performance.now();
+    charge = 0;
+    tipEl.textContent = '蓄力中，松开就跳';
+  }
+
+  function endCharge(e) {
+    if (state !== 'charging') return;
+    e.preventDefault();
+    const held = Math.min((performance.now() - chargeStart) / 1000, 1.35);
+    const power = 95 + held * 285;
+    const from = boxes[current];
+    const target = boxes[current + 1];
+    const dx = target.x - from.x;
+    const dy = target.y - from.y;
+    const len = Math.hypot(dx, dy);
+    const ux = dx / len;
+    const uy = dy / len;
+    jump = {
+      t: 0,
+      duration: 0.48 + held * 0.28,
+      fromX: player.x,
+      fromY: player.y,
+      toX: player.x + ux * power,
+      toY: player.y + uy * power,
+      height: 92 + held * 95,
+      target
+    };
+    state = 'jumping';
+    player.squash = 0;
+    charge = 0;
+    tipEl.textContent = '';
+  }
+
+  function land() {
+    const target = jump.target;
+    const dx = player.x - target.x;
+    const dy = (player.y - target.y) * 1.92;
+    const dist = Math.hypot(dx, dy);
+    const radius = target.size * 0.92;
+
+    if (dist <= radius) {
+      current += 1;
+      const center = dist <= Math.max(13, target.size * 0.2);
+      combo = center ? combo + 1 : 0;
+      const gained = center ? Math.min(2 + (combo - 1) * 2, 10) : 1;
+      score += gained;
+      scoreEl.textContent = score;
+      floaters.push({ x: target.x, y: target.y - 72, text: center ? '+' + gained + ' 完美' : '+1', life: 1 });
+      burst(target.x, target.y - 8, center ? '#fde68a' : '#ffffff');
+      boxes.push(nextBox(target));
+      if (boxes.length > 8) {
+        const remove = boxes.length - 8;
+        boxes.splice(0, remove);
+        current -= remove;
+      }
+      player.x = target.x;
+      player.y = target.y;
+      player.z = 0;
+      player.angle = 0;
+      state = 'ready';
+      tipEl.textContent = center ? '跳到中心了，继续' : '稳住，继续按住蓄力';
+      updateCameraTarget(false);
+    } else {
+      state = 'falling';
+      jump = { t: 0, duration: 0.62, fromX: player.x, fromY: player.y, toX: player.x, toY: player.y + 190, height: 0 };
+      tipEl.textContent = dist < radius + 34 ? '就差一点点' : '跳偏了';
+    }
+  }
+
+  function gameOver() {
+    state = 'over';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('xiaoman-jump-best', String(best));
+      bestEl.textContent = best;
+    }
+    finalScore.textContent = score;
+    finalText.textContent = score >= 30 ? '很厉害，已经跳出感觉了。' : score >= 12 ? '不错，再来一局冲更高。' : '差一点点，再来一局。';
+    panel.classList.add('show');
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.033);
+    last = now;
+
+    if (state === 'charging') {
+      const held = Math.min((now - chargeStart) / 1000, 1.35);
+      charge = held / 1.35;
+      player.squash = Math.min(held / 0.9, 1) * 0.72;
+      const b = boxes[current];
+      if (b) b.h = Math.max(42, b.h - dt * 16);
+    }
+
+    if ((state === 'jumping' || state === 'falling') && jump) {
+      jump.t += dt / jump.duration;
+      const t = Math.min(jump.t, 1);
+      player.x = jump.fromX + (jump.toX - jump.fromX) * t;
+      player.y = jump.fromY + (jump.toY - jump.fromY) * t;
+      player.z = state === 'jumping' ? Math.sin(t * Math.PI) * jump.height : -t * t * 150;
+      player.angle = state === 'jumping' ? t * Math.PI * 2 * (jump.toX >= jump.fromX ? 1 : -1) : t * 0.8;
+      if (t >= 1) {
+        if (state === 'jumping') land();
+        else gameOver();
+      }
+    }
+
+    camera.x += (cameraTarget.x - camera.x) * Math.min(1, dt * 5);
+    camera.y += (cameraTarget.y - camera.y) * Math.min(1, dt * 5);
+
+    drawBackground();
+    const sorted = [...boxes].sort((a, b) => a.y - b.y);
+    for (const box of sorted) drawBox(box);
+    drawParticles(dt);
+    drawPlayer();
+    drawFloaters(dt);
+    drawCharge();
+    requestAnimationFrame(frame);
+  }
+
+  canvas.addEventListener('pointerdown', startCharge);
+  window.addEventListener('pointerup', endCharge);
+  window.addEventListener('pointercancel', endCharge);
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space' && !e.repeat) startCharge(e);
+  });
+  window.addEventListener('keyup', e => {
+    if (e.code === 'Space') endCharge(e);
+  });
+  restartBtn.addEventListener('click', reset);
+  window.addEventListener('resize', resize);
+
+  resize();
+  reset();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
